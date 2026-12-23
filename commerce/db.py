@@ -18,7 +18,11 @@ def default_database_url() -> str:
 
 @lru_cache(maxsize=16)
 def get_engine(database_url: str) -> Engine:
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+    connect_args = (
+        {"check_same_thread": False, "timeout": 15.0}
+        if database_url.startswith("sqlite")
+        else {}
+    )
     engine = create_engine(database_url, connect_args=connect_args, future=True)
     if database_url.startswith("sqlite"):
         @event.listens_for(engine, "connect")

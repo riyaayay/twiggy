@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 from commerce.errors import CommerceError
@@ -85,10 +87,37 @@ def dish_matches_profile(dish: Dish, profile: Profile, verified_allergens: set[s
     return not bool(dish_allergens & verified_allergens)
 
 
+def is_within_open_hours(open_hours: str, now_utc: datetime | None = None) -> bool:
+    """Evaluate HH:MM-HH:MM restaurant hours in IST (UTC+05:30), supporting midnight wrap."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = (now_utc or datetime.now(timezone.utc)).astimezone(ist)
+    cur_mins = now_ist.hour * 60 + now_ist.minute
+
+    start_str, end_str = open_hours.split("-", 1)
+    sh, sm = (int(x) for x in start_str.split(":", 1))
+    eh, em = (int(x) for x in end_str.split(":", 1))
+    start_mins = sh * 60 + sm
+    end_mins = eh * 60 + em
+
+    if start_mins <= end_mins:
+        return start_mins <= cur_mins < end_mins
+    return cur_mins >= start_mins or cur_mins < end_mins
+
+
+def is_restaurant_open_now(restaurant: Restaurant, *, now: datetime | None = None) -> bool:
+    if not restaurant.is_open:
+        return False
+    if os.environ.get("ENFORCE_HOURS", "").lower() in ("1", "true", "yes"):
+        return is_within_open_hours(restaurant.open_hours, now)
+    return True
+
+
 def enforce_dish_for_profile(
     dish: Dish,
     restaurant: Restaurant,
     profile: Profile,
+    *,
+    now: datetime | None = None,
 ) -> None:
     if restaurant.city != profile.city:
         raise CommerceError(
@@ -97,7 +126,7 @@ def enforce_dish_for_profile(
             status_code=400,
             suggestions=[f"Search for restaurants in {profile.city}."],
         )
-    if not restaurant.is_open:
+    if not is_restaurant_open_now(restaurant, now=now):
         raise CommerceError(
             "RESTAURANT_CLOSED",
             f"Restaurant {restaurant.name} ({restaurant.id}) is currently closed.",

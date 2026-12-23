@@ -8,6 +8,7 @@ from commerce.auth import make_current_user_dep
 from commerce.models import User
 from commerce.schemas import (
     AuthResponse,
+    CancelOrderResponse,
     CartItemRequest,
     CartOut,
     EvalTokenRequest,
@@ -24,6 +25,7 @@ from commerce.schemas import (
     ProfileUpdateRequest,
     SearchResponse,
     SignupRequest,
+    TrackOrderResponse,
 )
 
 
@@ -144,6 +146,29 @@ def build_router(get_db) -> APIRouter:
         user: User = Depends(get_current_user), session: Session = Depends(get_db)
     ) -> OrderListResponse:
         return service.list_orders(session, user)
+
+    @router.get("/orders/latest/track", response_model=TrackOrderResponse)
+    def track_latest_order(
+        user: User = Depends(get_current_user),
+        session: Session = Depends(get_db),
+    ) -> TrackOrderResponse:
+        return service.track_order(session, user, None)
+
+    @router.get("/orders/{order_id}/track", response_model=TrackOrderResponse)
+    def track_specific_order(
+        order_id: str,
+        user: User = Depends(get_current_user),
+        session: Session = Depends(get_db),
+    ) -> TrackOrderResponse:
+        return service.track_order(session, user, order_id)
+
+    @router.post("/orders/{order_id}/cancel", response_model=CancelOrderResponse)
+    def cancel_specific_order(
+        order_id: str,
+        user: User = Depends(get_current_user),
+        session: Session = Depends(get_db),
+    ) -> CancelOrderResponse:
+        return service.cancel_order(session, user, order_id)
 
     @router.get("/orders/{order_id}", response_model=OrderDetailResponse)
     def read_order(

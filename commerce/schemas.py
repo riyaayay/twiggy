@@ -189,3 +189,18 @@ class OrderDetailResponse(BaseModel):
     placed_at: datetime
     items: list[OrderItemOut]
     history: list[OrderEventOut]
+
+
+class TrackOrderResponse(BaseModel):
+    order_id: str
+    restaurant_id: str
+    status: OrderStatus
+    eta_minutes: int
+    history: list[OrderEventOut]
+    can_cancel: bool
+
+
+class CancelOrderResponse(BaseModel):
+    order_id: str
+    status: OrderStatus
+    cancelled_at: datetime

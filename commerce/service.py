@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from commerce.auth import hash_password, hash_token, issue_token, verify_password
@@ -17,6 +18,7 @@ from commerce.guardrails import (
     dish_effective_allergens,
     dish_matches_profile,
     enforce_dish_for_profile,
+    is_restaurant_open_now,
     normalize_allergens,
 )
 from commerce.models import (
@@ -33,6 +35,7 @@ from commerce.models import (
 )
 from commerce.schemas import (
     AuthResponse,
+    CancelOrderResponse,
     CartItemRequest,
     CartLineOut,
     CartOut,
@@ -54,6 +57,7 @@ from commerce.schemas import (
     SearchEntryOut,
     SearchResponse,
     SignupRequest,
+    TrackOrderResponse,
 )
 from commerce.seed import city_mean_coordinates
 
@@ -262,6 +266,8 @@ def search_restaurants(
 
     entries: list[SearchEntryOut] = []
     for rest in restaurants:
+        if not is_restaurant_open_now(rest):
+            continue
         rest_name_match = bool(q_norm and q_norm in rest.name.lower())
         cuisine_match = bool(q_norm and q_norm in rest.cuisine.lower())
 
@@ -479,11 +485,16 @@ def update_cart_item(session: Session, user: User, req: CartItemRequest) -> Cart
 
     enforce_dish_for_profile(dish, dish.restaurant, profile)
 
+    old_item: CartItem | None = None
     if req.replaces_dish_id:
         old_item = next((i for i in cart.items if i.dish_id == req.replaces_dish_id), None)
-        if old_item is not None:
-            session.delete(old_item)
-            cart.items = [i for i in cart.items if i.dish_id != req.replaces_dish_id]
+        if old_item is None:
+            raise CommerceError(
+                "NOT_FOUND",
+                f"Dish '{req.replaces_dish_id}' to replace is not in the cart.",
+                status_code=404,
+                suggestions=["Check GET /api/cart for current cart items."],
+            )
 
     if cart.restaurant_id is not None and cart.restaurant_id != dish.restaurant_id:
         if not req.replace_cart and cart.items:
@@ -497,6 +508,14 @@ def update_cart_item(session: Session, user: User, req: CartItemRequest) -> Cart
             session.delete(item)
         cart.items = []
         cart.restaurant_id = None
+        existing_item = None
+        old_item = None
+
+    if old_item is not None:
+        session.delete(old_item)
+        cart.items = [i for i in cart.items if i.dish_id != req.replaces_dish_id]
+        if req.dish_id == req.replaces_dish_id:
+            existing_item = None
 
     new_qty = req.quantity if (req.mode == "set" or existing_item is None) else existing_item.quantity + req.quantity
     if new_qty > 20:
@@ -530,9 +549,14 @@ def remove_cart_item(session: Session, user: User, dish_id: str) -> CartOut:
     )
 
 
+def _effective_budget(profile_budget: int | None, max_total_inr: int | None) -> int | None:
+    limits = [b for b in (profile_budget, max_total_inr) if b is not None]
+    return min(limits) if limits else None
+
+
 def _validate_cart_for_checkout(
     session: Session, cart: Cart, profile: Profile, max_total_inr: int | None
-) -> tuple[Restaurant, int, int]:
+) -> tuple[Restaurant, int, int, int, int | None]:
     if not cart.items or cart.restaurant_id is None:
         raise CommerceError(
             "CART_EMPTY",
@@ -549,11 +573,7 @@ def _validate_cart_for_checkout(
 
     total_inr = sum(item.dish.price_inr * item.quantity for item in cart.items)
 
-    effective_limit = profile.budget_inr
-    if max_total_inr is not None:
-        effective_limit = (
-            min(effective_limit, max_total_inr) if effective_limit is not None else max_total_inr
-        )
+    effective_limit = _effective_budget(profile.budget_inr, max_total_inr)
     if effective_limit is not None and total_inr > effective_limit:
         raise CommerceError(
             "BUDGET_EXCEEDED",
@@ -564,7 +584,7 @@ def _validate_cart_for_checkout(
 
     max_prep = max(item.dish.prep_minutes for item in cart.items)
     eta = compute_eta_minutes(max_prep, profile.lat, profile.lng, rest.lat, rest.lng)
-    return rest, total_inr, eta
+    return rest, total_inr, max_prep, eta, effective_limit
 
 
 def _snapshot_for_cart(cart_out: CartOut, address: str) -> tuple[dict, str]:
@@ -583,7 +603,9 @@ def preview_order(
 ) -> PreviewOrderResponse:
     profile = _get_or_create_profile(session, user)
     cart = _get_or_create_cart(session, user.id)
-    _rest, total_inr, eta = _validate_cart_for_checkout(session, cart, profile, max_total_inr)
+    _rest, total_inr, _max_prep, eta, effective_limit = _validate_cart_for_checkout(
+        session, cart, profile, max_total_inr
+    )
     cart_out = _build_cart_out(cart, profile)
     snapshot, snap_hash = _snapshot_for_cart(cart_out, profile.address_text)
 
@@ -599,6 +621,7 @@ def preview_order(
             snapshot=snapshot,
             snapshot_hash=snap_hash,
             total_inr=total_inr,
+            effective_budget_inr=effective_limit,
             stage=1,
             expires_at=expires_at,
         )
@@ -663,7 +686,9 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
             suggestions=["Call preview_order again."],
         )
 
-    rest, total_inr, eta = _validate_cart_for_checkout(session, cart, profile, None)
+    rest, total_inr, max_prep, eta, _limit = _validate_cart_for_checkout(
+        session, cart, profile, conf.effective_budget_inr
+    )
     cart_out = _build_cart_out(cart, profile)
     _snap, snap_hash = _snapshot_for_cart(cart_out, profile.address_text)
     if snap_hash != conf.snapshot_hash:
@@ -674,8 +699,29 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
             suggestions=["Call preview_order again before placing the order."],
         )
 
+    # Atomic single-use confirmation claim (G-06)
+    claim_res = session.execute(
+        update(Confirmation)
+        .where(
+            Confirmation.id_hash == conf_hash,
+            Confirmation.user_id == user.id,
+            Confirmation.used_at.is_(None),
+            Confirmation.superseded_at.is_(None),
+            Confirmation.expires_at > now,
+        )
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if claim_res.rowcount != 1:
+        session.rollback()
+        raise CommerceError(
+            "CONFIRMATION_USED",
+            "This confirmation has already been consumed or superseded.",
+            status_code=400,
+            suggestions=["Inspect your orders or create a new preview."],
+        )
+
     if total_inr > 2000 and conf.stage == 1:
-        conf.used_at = now
         stage2_raw = secrets.token_urlsafe(24)
         session.add(
             Confirmation(
@@ -686,6 +732,7 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
                 snapshot=conf.snapshot,
                 snapshot_hash=conf.snapshot_hash,
                 total_inr=total_inr,
+                effective_budget_inr=conf.effective_budget_inr,
                 stage=2,
                 expires_at=conf.expires_at,
             )
@@ -699,6 +746,22 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
             extra={"confirmation_id": stage2_raw},
         )
 
+    # Conditional cart version lock (G-05 / G-06)
+    cart_lock = session.execute(
+        update(Cart)
+        .where(Cart.id == cart.id, Cart.version == conf.cart_version)
+        .values(version=cart.version + 1, restaurant_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    if cart_lock.rowcount != 1:
+        session.rollback()
+        raise CommerceError(
+            "CONFIRMATION_STALE",
+            "Cart was modified concurrently during order placement.",
+            status_code=400,
+            suggestions=["Call preview_order again."],
+        )
+
     order_id = f"ORD-{uuid.uuid4().hex[:12]}"
     order = Order(
         id=order_id,
@@ -707,6 +770,7 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
         status="PLACED",
         total_inr=total_inr,
         address_snapshot=profile.address_text,
+        prep_minutes=max_prep,
         eta_minutes=eta,
         placed_at=now,
         confirmation_hash=conf_hash,
@@ -730,14 +794,16 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
             at=now,
         )
     )
-    conf.used_at = now
-    conf.order_id = order_id
+    session.execute(
+        update(Confirmation)
+        .where(Confirmation.id_hash == conf_hash)
+        .values(order_id=order_id)
+        .execution_options(synchronize_session=False)
+    )
 
     for item in list(cart.items):
         session.delete(item)
     cart.items = []
-    cart.restaurant_id = None
-    cart.version += 1
     session.commit()
     return PlaceOrderResponse(
         order_id=order_id,
@@ -747,10 +813,88 @@ def place_order(session: Session, user: User, confirmation_id: str) -> PlaceOrde
     )
 
 
+_FORWARD_STATUSES = ("PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED")
+
+
+def _sim_speed(override: float | None = None) -> float:
+    if override is not None:
+        return max(0.01, float(override))
+    try:
+        return max(0.01, float(os.environ.get("SIM_SPEED", "1.0")))
+    except ValueError:
+        return 1.0
+
+
+def advance_order_state(
+    session: Session,
+    order: Order,
+    *,
+    now: datetime | None = None,
+    sim_speed: float | None = None,
+) -> bool:
+    """Advance order forward based on elapsed simulated time using compare-and-set."""
+    if order.status in ("DELIVERED", "CANCELLED"):
+        return False
+
+    now_utc = _as_utc(now or datetime.now(timezone.utc))
+    placed_utc = _as_utc(order.placed_at)
+    speed = _sim_speed(sim_speed)
+    elapsed_sec = max(0.0, (now_utc - placed_utc).total_seconds()) * speed
+
+    prep_sec = max(120.0, float(order.prep_minutes) * 60.0)
+    delivered_sec = max(prep_sec, float(order.eta_minutes) * 60.0)
+    thresholds = (
+        ("PLACED", 0.0),
+        ("ACCEPTED", 60.0),
+        ("PREPARING", 120.0),
+        ("OUT_FOR_DELIVERY", prep_sec),
+        ("DELIVERED", delivered_sec),
+    )
+
+    cur_idx = _FORWARD_STATUSES.index(order.status)
+    existing_statuses = {ev.status for ev in order.events}
+    changed = False
+
+    for idx in range(cur_idx + 1, len(thresholds)):
+        target_status, threshold_sec = thresholds[idx]
+        if elapsed_sec < threshold_sec:
+            break
+        cas = session.execute(
+            update(Order)
+            .where(Order.id == order.id, Order.status == _FORWARD_STATUSES[idx - 1])
+            .values(status=target_status)
+            .execution_options(synchronize_session=False)
+        )
+        if cas.rowcount == 1:
+            order.status = target_status
+            event_at = placed_utc + timedelta(seconds=threshold_sec / speed)
+            if target_status not in existing_statuses:
+                ev = OrderEvent(
+                    id=f"EVT-{uuid.uuid4().hex[:12]}",
+                    order_id=order.id,
+                    status=target_status,
+                    at=event_at,
+                )
+                session.add(ev)
+                order.events.append(ev)
+                existing_statuses.add(target_status)
+            changed = True
+    return changed
+
+
 def list_orders(session: Session, user: User) -> OrderListResponse:
     orders = session.scalars(
-        select(Order).where(Order.user_id == user.id).order_by(Order.placed_at.desc())
+        select(Order)
+        .options(selectinload(Order.events))
+        .where(Order.user_id == user.id)
+        .order_by(Order.placed_at.desc())
     ).all()
+    dirty = False
+    for o in orders:
+        if advance_order_state(session, o):
+            dirty = True
+    if dirty:
+        session.commit()
     return OrderListResponse(
         orders=[
             OrderSummaryOut(
@@ -759,14 +903,21 @@ def list_orders(session: Session, user: User) -> OrderListResponse:
                 status=o.status,  # type: ignore[arg-type]
                 total_inr=o.total_inr,
                 eta_minutes=o.eta_minutes,
-                placed_at=o.placed_at,
+                placed_at=_as_utc(o.placed_at),
             )
             for o in orders
         ]
     )
 
 
-def get_order(session: Session, user: User, order_id: str) -> OrderDetailResponse:
+def get_order(
+    session: Session,
+    user: User,
+    order_id: str,
+    *,
+    now: datetime | None = None,
+    sim_speed: float | None = None,
+) -> OrderDetailResponse:
     order = session.scalar(
         select(Order)
         .options(selectinload(Order.items), selectinload(Order.events))
@@ -779,6 +930,8 @@ def get_order(session: Session, user: User, order_id: str) -> OrderDetailRespons
             status_code=404,
             suggestions=["List your orders via GET /api/orders."],
         )
+    if advance_order_state(session, order, now=now, sim_speed=sim_speed):
+        session.commit()
     return OrderDetailResponse(
         order_id=order.id,
         restaurant_id=order.restaurant_id,
@@ -786,7 +939,7 @@ def get_order(session: Session, user: User, order_id: str) -> OrderDetailRespons
         total_inr=order.total_inr,
         address_snapshot=order.address_snapshot,
         eta_minutes=order.eta_minutes,
-        placed_at=order.placed_at,
+        placed_at=_as_utc(order.placed_at),
         items=[
             OrderItemOut(
                 dish_id=it.dish_id,
@@ -797,7 +950,126 @@ def get_order(session: Session, user: User, order_id: str) -> OrderDetailRespons
             for it in order.items
         ],
         history=[
-            OrderEventOut(status=ev.status, at=ev.at)  # type: ignore[arg-type]
-            for ev in sorted(order.events, key=lambda e: e.at)
+            OrderEventOut(status=ev.status, at=_as_utc(ev.at))  # type: ignore[arg-type]
+            for ev in sorted(order.events, key=lambda e: _as_utc(e.at))
         ],
+    )
+
+
+def track_order(
+    session: Session,
+    user: User,
+    order_id: str | None = None,
+    *,
+    now: datetime | None = None,
+    sim_speed: float | None = None,
+) -> TrackOrderResponse:
+    stmt = (
+        select(Order)
+        .options(selectinload(Order.events))
+        .where(Order.user_id == user.id)
+    )
+    if order_id is None:
+        stmt = stmt.order_by(Order.placed_at.desc()).limit(1)
+    else:
+        stmt = stmt.where(Order.id == order_id)
+    order = session.scalar(stmt)
+    if order is None:
+        raise CommerceError(
+            "NOT_FOUND",
+            "Order not found." if order_id is None else f"Order '{order_id}' not found.",
+            status_code=404,
+            suggestions=["Place an order first or pass a valid order_id."],
+        )
+    if advance_order_state(session, order, now=now, sim_speed=sim_speed):
+        session.commit()
+    return TrackOrderResponse(
+        order_id=order.id,
+        restaurant_id=order.restaurant_id,
+        status=order.status,  # type: ignore[arg-type]
+        eta_minutes=order.eta_minutes,
+        history=[
+            OrderEventOut(status=ev.status, at=_as_utc(ev.at))  # type: ignore[arg-type]
+            for ev in sorted(order.events, key=lambda e: _as_utc(e.at))
+        ],
+        can_cancel=order.status in ("PLACED", "ACCEPTED"),
+    )
+
+
+def cancel_order(
+    session: Session,
+    user: User,
+    order_id: str,
+    *,
+    now: datetime | None = None,
+    sim_speed: float | None = None,
+) -> CancelOrderResponse:
+    order = session.scalar(
+        select(Order)
+        .options(selectinload(Order.events))
+        .where(Order.id == order_id, Order.user_id == user.id)
+    )
+    if order is None:
+        raise CommerceError(
+            "NOT_FOUND",
+            f"Order '{order_id}' not found.",
+            status_code=404,
+            suggestions=["List your orders via GET /api/orders."],
+        )
+    if order.status == "CANCELLED":
+        assert order.cancelled_at is not None
+        return CancelOrderResponse(
+            order_id=order.id,
+            status="CANCELLED",
+            cancelled_at=_as_utc(order.cancelled_at),
+        )
+
+    if advance_order_state(session, order, now=now, sim_speed=sim_speed):
+        session.commit()
+
+    if order.status not in ("PLACED", "ACCEPTED"):
+        raise CommerceError(
+            "ORDER_NOT_CANCELLABLE",
+            f"Order '{order_id}' is already {order.status} and can no longer be cancelled.",
+            status_code=409,
+            suggestions=["Orders can only be cancelled while PLACED or ACCEPTED."],
+        )
+
+    now_utc = _as_utc(now or datetime.now(timezone.utc))
+    cas = session.execute(
+        update(Order)
+        .where(Order.id == order.id, Order.status.in_(("PLACED", "ACCEPTED")))
+        .values(status="CANCELLED", cancelled_at=now_utc)
+        .execution_options(synchronize_session=False)
+    )
+    if cas.rowcount != 1:
+        session.refresh(order)
+        if order.status == "CANCELLED" and order.cancelled_at is not None:
+            return CancelOrderResponse(
+                order_id=order.id,
+                status="CANCELLED",
+                cancelled_at=_as_utc(order.cancelled_at),
+            )
+        raise CommerceError(
+            "ORDER_NOT_CANCELLABLE",
+            f"Order '{order_id}' transitioned to {order.status} and cannot be cancelled.",
+            status_code=409,
+            suggestions=["Check order status with track_order."],
+        )
+
+    order.status = "CANCELLED"
+    order.cancelled_at = now_utc
+    session.add(
+        OrderEvent(
+            id=f"EVT-{uuid.uuid4().hex[:12]}",
+            order_id=order.id,
+            status="CANCELLED",
+            at=now_utc,
+        )
+    )
+    session.commit()
+    return CancelOrderResponse(
+        order_id=order.id,
+        status="CANCELLED",
+        cancelled_at=now_utc,
     )
