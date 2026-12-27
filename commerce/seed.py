@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from commerce.models import Dish, DishAllergen, Restaurant
@@ -18,6 +18,14 @@ def _base_dish_name(name: str) -> str:
 
 def seed_database(session: Session, dataset_dir: Path) -> None:
     """Idempotently seed restaurants, dishes, and dataset/overlay allergen rows."""
+    dish_count = session.scalar(select(func.count()).select_from(Dish)) or 0
+    fish_count = (
+        session.scalar(select(func.count()).select_from(DishAllergen).where(DishAllergen.source == "overlay_fish"))
+        or 0
+    )
+    if dish_count >= 3000 and fish_count >= 93:
+        return
+
     restaurants_path = dataset_dir / "restaurants.json"
     dishes_path = dataset_dir / "dishes.json"
 

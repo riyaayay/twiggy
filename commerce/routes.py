@@ -32,8 +32,17 @@ router = APIRouter()
 
 def get_db(request: Request):
     session_factory = request.app.state.session_factory
+    if session_factory is None:
+        ensure_fn = getattr(request.app.state, "ensure_db_ready", None)
+        if ensure_fn is not None:
+            session_factory = ensure_fn()
     with session_factory() as session:
         yield session
+
+
+@router.get("/health")
+def health_route() -> dict[str, object]:
+    return {"ok": True, "status": "healthy"}
 
 
 def get_current_user(

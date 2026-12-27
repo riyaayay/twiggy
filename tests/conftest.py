@@ -184,6 +184,9 @@ def db_session_factory(_seeded_template_db: Path, tmp_path: Path):
 
 @pytest.fixture()
 def client(db_session_factory, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TWIGGY_SKIP_DOTENV", "1")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("ALLERGEN_STRICT", "false")
     monkeypatch.setenv("ENFORCE_HOURS", "false")
     app = create_app(session_factory=db_session_factory)

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import os
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from commerce.db import create_db_engine, create_session_factory, init_db
@@ -17,6 +20,8 @@ from mcp_server.server import mcp_router
 
 
 def _load_dotenv_if_present(env_path: Path | None = None) -> None:
+    if os.getenv("TWIGGY_SKIP_DOTENV", "").strip().lower() in ("1", "true", "yes"):
+        return
     target = env_path or (Path(__file__).resolve().parent.parent / ".env")
     if not target.exists():
         return
@@ -37,19 +42,41 @@ def create_app(
     dataset_dir: Path | None = None,
 ) -> FastAPI:
     _load_dotenv_if_present()
-    app = FastAPI(title="Twiggy Genie Commerce API", version="1.0.0")
+    init_lock = threading.Lock()
+    state = {"ready": session_factory is not None, "session_factory": session_factory}
 
-    if session_factory is None:
-        engine = create_db_engine(database_url)
-        init_db(engine)
-        session_factory = create_session_factory(engine)
-        ds_dir = dataset_dir or (Path(__file__).resolve().parent.parent / "twiggy_genie_v1")
-        if ds_dir.exists():
-            with session_factory() as session:
-                seed_database(session, ds_dir)
-                session.commit()
+    def ensure_db_ready() -> sessionmaker[Session]:
+        if state["ready"] and state["session_factory"] is not None:
+            return state["session_factory"]
+        with init_lock:
+            if state["ready"] and state["session_factory"] is not None:
+                return state["session_factory"]
+            engine = create_db_engine(database_url)
+            init_db(engine)
+            sf = create_session_factory(engine)
+            ds_dir = dataset_dir or (Path(__file__).resolve().parent.parent / "twiggy_genie_v1")
+            if ds_dir.exists():
+                try:
+                    with sf() as session:
+                        seed_database(session, ds_dir)
+                        session.commit()
+                except IntegrityError:
+                    # Another serverless cold start seeded concurrently
+                    pass
+            state["session_factory"] = sf
+            state["ready"] = True
+            app.state.session_factory = sf
+            return sf
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if not state["ready"] and (database_url or os.getenv("DATABASE_URL")):
+            ensure_db_ready()
+        yield
+
+    app = FastAPI(title="Twiggy Genie Commerce API", version="1.0.0", lifespan=lifespan)
     app.state.session_factory = session_factory
+    app.state.ensure_db_ready = ensure_db_ready
 
     @app.exception_handler(ToolDomainError)
     async def domain_error_handler(_: Request, exc: ToolDomainError) -> JSONResponse:
