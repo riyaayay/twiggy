@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "app.py": {
+      "includeFiles": "{twiggy_genie_v1/*.json,genie/static/**}"
+    }
+  }
+}

@@ -64,4 +64,5 @@ def test_supabase_url_normalization_and_vercel_entrypoint_import_safety(client):
     assert root_app.app.title == "Twiggy Genie Commerce API"
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json() == {"ok": True, "status": "healthy"}
+    assert health.json()["ok"] is True
+    assert health.json()["status"] == "healthy"

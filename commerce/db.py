@@ -36,6 +36,9 @@ def create_db_engine(database_url: str | None = None) -> Engine:
         # Compatible with Supabase PgBouncer Transaction Pooler (port 6543) & Direct (5432)
         if "+psycopg" in url:
             connect_args["prepare_threshold"] = None
+            connect_args["connect_timeout"] = 8
+            if "supabase" in url and "sslmode=" not in url:
+                connect_args["sslmode"] = "require"
         kwargs["pool_pre_ping"] = True
         kwargs["pool_size"] = 2
         kwargs["max_overflow"] = 3

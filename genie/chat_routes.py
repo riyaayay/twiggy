@@ -62,7 +62,12 @@ def _extract_bearer(authorization: str | None) -> str | None:
 
 @chat_router.get("/", response_class=HTMLResponse)
 def chat_ui_home() -> HTMLResponse:
-    return HTMLResponse(content=STATIC_INDEX.read_text(encoding="utf-8"))
+    if STATIC_INDEX.exists():
+        return HTMLResponse(content=STATIC_INDEX.read_text(encoding="utf-8"))
+    alt = Path.cwd() / "genie" / "static" / "index.html"
+    if alt.exists():
+        return HTMLResponse(content=alt.read_text(encoding="utf-8"))
+    raise ToolDomainError("INTERNAL_ERROR", f"UI template missing at {STATIC_INDEX}", status_code=500)
 
 
 @chat_router.post("/chat/stream")

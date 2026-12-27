@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, Depends, Header, Query, Request
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from commerce import service
 from commerce.auth import authenticate_bearer_token
 from commerce.errors import ToolDomainError
-from commerce.models import User
+from commerce.models import Dish, Restaurant, User
 from commerce.schemas import (
     AddToCartIn,
     AuthOut,
@@ -42,7 +45,27 @@ def get_db(request: Request):
 
 @router.get("/health")
 def health_route() -> dict[str, object]:
-    return {"ok": True, "status": "healthy"}
+    return {
+        "ok": True,
+        "status": "healthy",
+        "db_configured": bool(os.getenv("DATABASE_URL")),
+    }
+
+
+@router.get("/health/db")
+def health_db_route(request: Request) -> dict[str, object]:
+    try:
+        sf = request.app.state.session_factory
+        if sf is None:
+            ensure_fn = getattr(request.app.state, "ensure_db_ready", None)
+            if ensure_fn is not None:
+                sf = ensure_fn()
+        with sf() as session:
+            restaurants = session.scalar(select(func.count()).select_from(Restaurant)) or 0
+            dishes = session.scalar(select(func.count()).select_from(Dish)) or 0
+        return {"ok": True, "restaurants": restaurants, "dishes": dishes}
+    except Exception as exc:
+        return {"ok": False, "reason_code": "DB_CONNECTION_ERROR", "message": str(exc)}
 
 
 def get_current_user(

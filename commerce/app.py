@@ -70,8 +70,6 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if not state["ready"] and (database_url or os.getenv("DATABASE_URL")):
-            ensure_db_ready()
         yield
 
     app = FastAPI(title="Twiggy Genie Commerce API", version="1.0.0", lifespan=lifespan)
