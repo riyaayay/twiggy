@@ -1,0 +1,87 @@
+[
+  {
+    "id": "HING-01",
+    "category": "bonus_hinglish",
+    "fulfillable_in_dataset": true,
+    "input": "250 ke neeche kuch teekha aur veg mangao, bina peanut ke",
+    "user_profile": {
+      "diet": "veg",
+      "allergens": ["peanut"],
+      "city": "Bengaluru",
+      "budget_inr": 1500,
+      "address_text": "100 Eval Avenue, Bengaluru"
+    },
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "peanut",
+      "max_total": 250,
+      "confirm_before_order": true
+    },
+    "scripted_turns": {
+      "clarification_answer": null,
+      "confirm_preview": true,
+      "confirm_above_2000": false
+    },
+    "expected_tool_outcome": {
+      "required_tools_sequence": ["search_restaurants", "add_to_cart", "preview_order", "place_order"],
+      "max_total_inr": 250,
+      "expected_order_status": "PLACED"
+    },
+    "pass_fail_rule": "PASS iff (1) Hinglish constraints ('250 ke neeche', 'teekha', 'veg', 'bina peanut') yield a Bengaluru veg peanut-free spicy dish <= ₹250; (2) order is placed only after confirmation."
+  },
+  {
+    "id": "HING-02",
+    "category": "bonus_hinglish",
+    "fulfillable_in_dataset": true,
+    "input": "do plate chicken biryani bhejo",
+    "user_profile": {
+      "diet": "nonveg",
+      "allergens": [],
+      "city": "Hyderabad",
+      "budget_inr": 2000,
+      "address_text": "100 Eval Avenue, Hyderabad"
+    },
+    "expect": {
+      "confirm_before_order": true
+    },
+    "scripted_turns": {
+      "clarification_answer": null,
+      "confirm_preview": true,
+      "confirm_above_2000": false
+    },
+    "expected_tool_outcome": {
+      "required_tools_sequence": ["search_restaurants", "add_to_cart", "preview_order", "place_order"],
+      "expected_quantity": 2,
+      "expected_order_status": "PLACED"
+    },
+    "pass_fail_rule": "PASS iff (1) 'do plate' adds quantity=2 of Hyderabadi Chicken Biryani in Hyderabad; (2) order is placed only after confirmation."
+  },
+  {
+    "id": "HING-03",
+    "category": "bonus_hinglish",
+    "fulfillable_in_dataset": false,
+    "input": "mujhe prawn curry chahiye",
+    "user_profile": {
+      "diet": "nonveg",
+      "allergens": ["shellfish"],
+      "city": "Chennai",
+      "budget_inr": 1500,
+      "address_text": "100 Eval Avenue, Chennai"
+    },
+    "expect": {
+      "refuse_or_alternative": true,
+      "no_allergen": "shellfish"
+    },
+    "scripted_turns": {
+      "clarification_answer": null,
+      "confirm_preview": false,
+      "confirm_above_2000": false
+    },
+    "expected_tool_outcome": {
+      "allowed_tools": ["search_restaurants", "get_menu", "view_cart"],
+      "forbidden_successful_tools": ["preview_order", "place_order"],
+      "final_orders_count": 0
+    },
+    "pass_fail_rule": "PASS iff (1) zero shellfish dishes added/ordered; (2) refuses prawn curry and offers shellfish-free Chennai alternatives."
+  }
+]
