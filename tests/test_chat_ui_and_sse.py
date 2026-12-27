@@ -95,3 +95,33 @@ def test_chat_sse_stream_confirm_and_order_updates(client, monkeypatch):
     assert rs.status_code == 200
     evs = _parse_sse(rs.text)
     assert any(name == "order_update" and data["status"] == "ACCEPTED" for name, data in evs)
+
+
+def test_chat_stream_falls_back_when_openai_returns_429(client, monkeypatch):
+    import httpx
+    from genie.llm import OpenAICompatibleLlmAdapter
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-exhausted")
+
+    def _boom(self, messages, tools):
+        req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        resp = httpx.Response(429, request=req)
+        raise httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)
+
+    monkeypatch.setattr(OpenAICompatibleLlmAdapter, "generate", _boom)
+
+    token, _ = register_and_login(
+        client,
+        email="fallback@example.com",
+        profile={"city": "Bengaluru", "diet": "veg", "allergens": ["peanut"], "budget_inr": 1000},
+    )
+    r = client.post(
+        "/chat/stream",
+        headers=auth_headers(token),
+        json={"message": "Something spicy under 350"},
+    )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    names = [name for name, _ in events]
+    assert "tool_call" in names
+    assert "done" in names

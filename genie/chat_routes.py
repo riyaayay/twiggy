@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
@@ -16,14 +18,35 @@ from commerce import service
 from commerce.errors import ToolDomainError
 from commerce.models import ChatSession, User
 from commerce.routes import get_current_user, get_db
-from genie.llm import DeterministicGeniePlanner, LlmAdapter, OpenAICompatibleLlmAdapter
+from genie.llm import DeterministicGeniePlanner, LlmAdapter, LlmResponse, OpenAICompatibleLlmAdapter
 from genie.loop import GenieAgent
 from mcp_server.client import McpClient
+
+logger = logging.getLogger(__name__)
+
+
+class _FallbackChatLlm:
+    """Use OpenAI-compatible LLM when available, falling back to deterministic planner on API/quota errors."""
+
+    def __init__(self, primary: LlmAdapter, fallback: LlmAdapter) -> None:
+        self.primary = primary
+        self.fallback = fallback
+        self._degraded = False
+
+    def generate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LlmResponse:
+        if self._degraded:
+            return self.fallback.generate(messages, tools)
+        try:
+            return self.primary.generate(messages, tools)
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:
+            logger.warning("Primary LLM failed (%s); falling back to DeterministicGeniePlanner.", exc)
+            self._degraded = True
+            return self.fallback.generate(messages, tools)
 
 
 def _default_llm() -> LlmAdapter:
     if os.getenv("OPENAI_API_KEY", "").strip():
-        return OpenAICompatibleLlmAdapter()
+        return _FallbackChatLlm(OpenAICompatibleLlmAdapter(), DeterministicGeniePlanner())
     return DeterministicGeniePlanner()
 
 chat_router = APIRouter()
