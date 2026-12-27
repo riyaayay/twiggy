@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn commerce.app:create_app --factory --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: ALLERGEN_STRICT
+        value: "false"
+      - key: ENFORCE_HOURS
+        value: "false"
+      - key: SIM_SPEED
+        value: "1.0"
