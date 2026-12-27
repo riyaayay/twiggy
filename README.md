@@ -19,11 +19,13 @@ d:\twiggy\.venv\Scripts\uvicorn.exe commerce.app:create_app --factory --host 127
 
 - Single-page Chat UI: `http://127.0.0.1:8000/`
 - Remote MCP endpoint: `http://127.0.0.1:8000/mcp`
-- Optional environment variables:
+- Optional environment variables (see [.env.example](file:///d:/twiggy/.env.example)):
+  - `DATABASE_URL` (defaults to local `sqlite:///./twiggy.db`)
   - `ALLERGEN_STRICT=false|true` (default `false`; `true` blocks `possible_allergens` as well as listed/missing allergens)
   - `ENFORCE_HOURS=false|true` (default `false`; `true` enforces IST `open_hours` including midnight-crossing ranges)
   - `SIM_SPEED=1.0` / `SIM_STEP_SECONDS=<sec>` (compresses `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` transitions)
   - `EVAL_TOKEN_RATE_LIMIT=60` (requests per minute on `POST /api/eval/token`)
+  - `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GENIE_MODEL` (optional; when `OPENAI_API_KEY` is set, Chat UI uses `OpenAICompatibleLlmAdapter`, otherwise falls back to `DeterministicGeniePlanner`)
 
 ---
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -15,11 +16,27 @@ from genie.chat_routes import chat_router
 from mcp_server.server import mcp_router
 
 
+def _load_dotenv_if_present(env_path: Path | None = None) -> None:
+    target = env_path or (Path(__file__).resolve().parent.parent / ".env")
+    if not target.exists():
+        return
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip("'\"")
+        if key and key not in os.environ and val != "":
+            os.environ[key] = val
+
+
 def create_app(
     session_factory: sessionmaker[Session] | None = None,
     database_url: str | None = None,
     dataset_dir: Path | None = None,
 ) -> FastAPI:
+    _load_dotenv_if_present()
     app = FastAPI(title="Twiggy Genie Commerce API", version="1.0.0")
 
     if session_factory is None:

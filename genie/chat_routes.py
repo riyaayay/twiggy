@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,15 @@ from commerce import service
 from commerce.errors import ToolDomainError
 from commerce.models import ChatSession, User
 from commerce.routes import get_current_user, get_db
-from genie.llm import DeterministicGeniePlanner
+from genie.llm import DeterministicGeniePlanner, LlmAdapter, OpenAICompatibleLlmAdapter
 from genie.loop import GenieAgent
 from mcp_server.client import McpClient
+
+
+def _default_llm() -> LlmAdapter:
+    if os.getenv("OPENAI_API_KEY", "").strip():
+        return OpenAICompatibleLlmAdapter()
+    return DeterministicGeniePlanner()
 
 chat_router = APIRouter()
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
@@ -72,7 +79,7 @@ def chat_stream(
         session_factory=sf,
         user_id=user.id,
         mcp_client=mcp,
-        llm=DeterministicGeniePlanner(),
+        llm=_default_llm(),
         chat_session_id=body.session_id,
     )
     turn = agent.handle_turn(body.message)
@@ -125,7 +132,7 @@ def chat_confirm(
         session_factory=sf,
         user_id=user.id,
         mcp_client=mcp,
-        llm=DeterministicGeniePlanner(),
+        llm=_default_llm(),
         chat_session_id=body.session_id,
     )
     turn = agent.handle_turn("yes")
