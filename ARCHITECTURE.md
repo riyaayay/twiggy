@@ -22,7 +22,46 @@ flowchart LR
 
 ---
 
-## 2. Why `confirmation_id` Lives in Code & DB
+## 2. Data Model (`commerce/models.py`)
+
+All identifiers are strings; monetary amounts (`price_inr`, `budget_inr`, `total_inr`) are integer INR; timestamps are UTC (`DateTime(timezone=True)`).
+
+```mermaid
+erDiagram
+    users ||--|| profiles : "has 1:1"
+    users ||--o{ auth_tokens : "authenticates"
+    users ||--|| carts : "owns 1:1"
+    users ||--o{ confirmations : "stages"
+    users ||--o{ orders : "places"
+    users ||--o{ chat_sessions : "opens"
+    restaurants ||--o{ dishes : "serves"
+    dishes ||--o{ dish_allergens : "tagged"
+    carts ||--o{ cart_items : "contains"
+    orders ||--o{ order_items : "snapshots"
+    orders ||--o{ order_events : "tracks"
+    chat_sessions ||--o{ chat_messages : "logs"
+```
+
+| Table | Primary Key & Key Columns | Constraints & Design Notes |
+| --- | --- | --- |
+| `users` | `id`, `email`, `password_hash`, `created_at` | `email` unique + indexed; salted `scrypt` password hash |
+| `profiles` | `user_id` (PK, FK → `users.id`), `address_text`, `city`, `lat`, `lng`, `diet`, `allergens` (JSON), `budget_inr` | `diet` ∈ `{veg, jain, eggetarian, nonveg}`; `budget_inr` defaults to `5000` |
+| `auth_tokens` | `token_hash` (PK), `user_id` (FK, indexed), `kind`, `expires_at`, `revoked_at` | Only SHA-256 hashes persisted; supports `"web"` and `"mcp"` tokens |
+| `restaurants` | `id`, `name`, `city` (idx), `cuisine` (idx), `description`, `lat`, `lng`, `rating`, `open_hours`, `is_open`, `price_band` | Raw `description` is never returned unsanitized (`RestaurantOut` uses `UntrustedTextOut`) |
+| `dishes` | `id`, `restaurant_id` (FK), `name`, `veg_type`, `jain_friendly`, `spice_level`, `price_inr`, `prep_minutes`, `rating` | Composite index `(restaurant_id, veg_type, price_inr)` |
+| `dish_allergens` | `(dish_id, allergen, source)` (composite PK) | `source` ∈ `{dataset, overlay_fish, overlay_possible}` |
+| `carts` | `id`, `user_id` (unique FK), `restaurant_id` (FK nullable), `version` | Enforces single-restaurant cart per user; `version` increments on every mutation |
+| `cart_items` | `(cart_id, dish_id)` (composite PK), `quantity` | Quantity `1..20`; cascades on cart delete |
+| `confirmations` | `id_hash` (PK), `user_id`, `cart_id`, `cart_version`, `snapshot` (JSON), `snapshot_hash`, `total_inr`, `stage`, `expires_at`, `used_at`, `superseded_at`, `order_id` | SHA-256 token hash; `stage` `1` or `2` (`> ₹2,000`); single-use atomic claim |
+| `orders` | `id`, `user_id`, `restaurant_id`, `status`, `total_inr`, `address_snapshot`, `eta_minutes`, `placed_at`, `cancelled_at`, `confirmation_hash` (unique) | Captures immutable `address_snapshot` & idempotent `confirmation_hash` |
+| `order_items` | `(order_id, dish_id)` (composite PK), `name`, `unit_price_inr`, `quantity` | Snapshot of dish name and price at order time |
+| `order_events` | `id` (auto), `order_id`, `status`, `at` | Unique `(order_id, status)`; powers 5-step timeline & cancellation window |
+| `chat_sessions` | `id`, `user_id`, `pending_confirmation`, `constraints` (JSON) | Holds active confirmation token server-side across turns |
+| `chat_messages` | `(session_id, seq)` (composite PK), `role`, `content` (JSON) | Ordered multi-turn transcript for LLM/planner state |
+
+---
+
+## 3. Why `confirmation_id` Lives in Code & DB
 
 Prompt instructions alone cannot prevent prompt injection or buggy client retries from placing unauthorized or stale orders. Binding checkout to a server-side `confirmations` row closes that gap in code:
 
@@ -34,7 +73,7 @@ Prompt instructions alone cannot prevent prompt injection or buggy client retrie
 
 ---
 
-## 3. How Genie Decides to Ask vs. Act
+## 4. How Genie Decides to Ask vs. Act
 
 `GenieAgent` + `DeterministicGeniePlanner` + `_policy_gate` follow a deterministic priority ladder:
 
@@ -48,7 +87,7 @@ Prompt instructions alone cannot prevent prompt injection or buggy client retrie
 
 ---
 
-## 4. Key Trade-Offs
+## 5. Key Trade-Offs
 
 | Decision | Trade-Off | Why Chosen |
 | --- | --- | --- |
@@ -60,7 +99,7 @@ Prompt instructions alone cannot prevent prompt injection or buggy client retrie
 
 ---
 
-## 5. Limits at 10x Scale
+## 6. Limits at 10x Scale
 
 At `10x` traffic (`1,200` restaurants / `30,000` dishes / `10x` concurrent users), the current single-process prototype hits these bottlenecks:
 
