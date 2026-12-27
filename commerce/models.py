@@ -20,8 +20,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from commerce.db import Base
 
 
-def utc_now() -> datetime:
+def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class User(Base):
@@ -30,7 +36,7 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     profile: Mapped["Profile"] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")
 
@@ -40,14 +46,14 @@ class Profile(Base):
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     address_text: Mapped[str] = mapped_column(String(500), nullable=False)
-    city: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    city: Mapped[str] = mapped_column(String(64), nullable=False)
     lat: Mapped[float] = mapped_column(Float, nullable=False)
     lng: Mapped[float] = mapped_column(Float, nullable=False)
-    diet: Mapped[str] = mapped_column(String(32), nullable=False)
-    allergens: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
-    budget_inr: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    diet: Mapped[str] = mapped_column(String(32), nullable=False, default="veg")
+    allergens: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    budget_inr: Mapped[int] = mapped_column(Integer, nullable=False, default=5000)
 
-    user: Mapped[User] = relationship(back_populates="profile")
+    user: Mapped["User"] = relationship(back_populates="profile")
 
 
 class AuthToken(Base):
@@ -67,39 +73,28 @@ class Restaurant(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     city: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     cuisine: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    description: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     lat: Mapped[float] = mapped_column(Float, nullable=False)
     lng: Mapped[float] = mapped_column(Float, nullable=False)
     rating: Mapped[float] = mapped_column(Float, nullable=False)
     open_hours: Mapped[str] = mapped_column(String(32), nullable=False)
     is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    price_band: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    dishes: Mapped[list["Dish"]] = relationship(back_populates="restaurant", cascade="all, delete-orphan")
+    price_band: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
 
 
 class Dish(Base):
     __tablename__ = "dishes"
-    __table_args__ = (
-        Index("ix_dishes_rest_veg_price", "restaurant_id", "veg_type", "price_inr"),
-    )
+    __table_args__ = (Index("ix_dishes_rest_veg_price", "restaurant_id", "veg_type", "price_inr"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    restaurant_id: Mapped[str] = mapped_column(
-        ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     veg_type: Mapped[str] = mapped_column(String(16), nullable=False)
     jain_friendly: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    spice_level: Mapped[int] = mapped_column(Integer, nullable=False)
+    spice_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     price_inr: Mapped[int] = mapped_column(Integer, nullable=False)
     prep_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     rating: Mapped[float] = mapped_column(Float, nullable=False)
-
-    restaurant: Mapped[Restaurant] = relationship(back_populates="dishes")
-    allergen_rows: Mapped[list["DishAllergen"]] = relationship(
-        back_populates="dish", cascade="all, delete-orphan"
-    )
 
 
 class DishAllergen(Base):
@@ -107,24 +102,16 @@ class DishAllergen(Base):
 
     dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id", ondelete="CASCADE"), primary_key=True)
     allergen: Mapped[str] = mapped_column(String(64), primary_key=True)
-    source: Mapped[str] = mapped_column(String(16), primary_key=True)
-
-    dish: Mapped[Dish] = relationship(back_populates="allergen_rows")
+    source: Mapped[str] = mapped_column(String(32), primary_key=True)
 
 
 class Cart(Base):
     __tablename__ = "carts"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[str] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
-    )
-    restaurant_id: Mapped[str | None] = mapped_column(
-        ForeignKey("restaurants.id", ondelete="SET NULL"), nullable=True
-    )
-    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-
-    items: Mapped[list["CartItem"]] = relationship(back_populates="cart", cascade="all, delete-orphan")
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    restaurant_id: Mapped[str | None] = mapped_column(ForeignKey("restaurants.id"), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class CartItem(Base):
@@ -133,9 +120,6 @@ class CartItem(Base):
     cart_id: Mapped[str] = mapped_column(ForeignKey("carts.id", ondelete="CASCADE"), primary_key=True)
     dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id", ondelete="CASCADE"), primary_key=True)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    cart: Mapped[Cart] = relationship(back_populates="items")
-    dish: Mapped[Dish] = relationship()
 
 
 class Confirmation(Base):
@@ -148,7 +132,6 @@ class Confirmation(Base):
     snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     total_inr: Mapped[int] = mapped_column(Integer, nullable=False)
-    effective_budget_inr: Mapped[int | None] = mapped_column(Integer, nullable=True)
     stage: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -162,17 +145,13 @@ class Order(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PLACED")
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
     total_inr: Mapped[int] = mapped_column(Integer, nullable=False)
     address_snapshot: Mapped[str] = mapped_column(String(500), nullable=False)
-    prep_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
     eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
-    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     confirmation_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
-
-    items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
-    events: Mapped[list["OrderEvent"]] = relationship(back_populates="order", cascade="all, delete-orphan")
 
 
 class OrderItem(Base):
@@ -184,16 +163,30 @@ class OrderItem(Base):
     unit_price_inr: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    order: Mapped[Order] = relationship(back_populates="items")
-
 
 class OrderEvent(Base):
     __tablename__ = "order_events"
-    __table_args__ = (UniqueConstraint("order_id", "status", name="uq_order_event_status"),)
+    __table_args__ = (UniqueConstraint("order_id", "status", name="uq_order_events_order_status"),)
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    order: Mapped[Order] = relationship(back_populates="events")
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    pending_confirmation: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    constraints: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    session_id: Mapped[str] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

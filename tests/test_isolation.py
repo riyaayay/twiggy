@@ -1,76 +1,51 @@
 from __future__ import annotations
 
+from tests.conftest import auth_headers, register_and_login
 
-def _create_eval_headers(client, *, city="Bengaluru", diet="nonveg", allergens=None, budget=1000):
-    resp = client.post(
-        "/api/eval/token",
-        json={
-            "diet": diet,
-            "allergens": allergens or [],
-            "city": city,
-            "budget": budget,
-        },
+
+def test_cross_user_isolation(client):
+    token_a, _ = register_and_login(
+        client,
+        email="alice@example.com",
+        profile={"city": "Bengaluru", "diet": "veg", "allergens": []},
     )
-    assert resp.status_code == 200
-    return {"Authorization": f"Bearer {resp.json()['token']}"}
-
-
-def test_user_a_cannot_read_or_modify_user_b_cart_or_orders(client):
-    headers_a = _create_eval_headers(client, city="Bengaluru", diet="nonveg", budget=1000)
-    headers_b = _create_eval_headers(client, city="Bengaluru", diet="nonveg", budget=1000)
-
-    # User B adds D0001 (Mysore Masala Dosa at R001) and places an order
-    add_b = client.post(
-        "/api/cart/items",
-        headers=headers_b,
-        json={"dish_id": "D0001", "quantity": 1, "mode": "add"},
+    token_b, _ = register_and_login(
+        client,
+        email="bob@example.com",
+        profile={"city": "Bengaluru", "diet": "veg", "allergens": []},
     )
-    assert add_b.status_code == 200
-    assert len(add_b.json()["lines"]) == 1
 
-    # User A's cart is completely isolated and empty
-    cart_a = client.get("/api/cart", headers=headers_a)
-    assert cart_a.status_code == 200
-    assert cart_a.json()["lines"] == []
-    assert cart_a.json()["total_inr"] == 0
+    # Alice adds D0001 (Mysore Masala Dosa at R001, Bengaluru) and previews + places
+    add_a = client.post("/cart/items", headers=auth_headers(token_a), json={"dish_id": "D0001", "quantity": 1})
+    assert add_a.status_code == 200
 
-    # User A deleting D0001 from their own cart does not touch User B's cart
-    del_a = client.delete("/api/cart/items/D0001", headers=headers_a)
-    assert del_a.status_code == 200
-    cart_b = client.get("/api/cart", headers=headers_b)
-    assert len(cart_b.json()["lines"]) == 1
-    assert cart_b.json()["lines"][0]["dish_id"] == "D0001"
+    # Bob's cart is empty
+    cart_b = client.get("/cart", headers=auth_headers(token_b)).json()
+    assert cart_b["lines"] == []
 
-    # User B previews and places order
-    prev_b = client.post("/api/orders/preview", headers=headers_b, json={})
-    assert prev_b.status_code == 200
-    conf_id_b = prev_b.json()["confirmation_id"]
+    prev_a = client.post("/orders/preview", headers=auth_headers(token_a), json={}).json()
+    conf_id = prev_a["confirmation_id"]
 
-    # User A cannot use User B's confirmation_id to place an order
-    hijack = client.post(
-        "/api/orders",
-        headers=headers_a,
-        json={"confirmation_id": conf_id_b},
-    )
-    assert hijack.status_code == 400
-    assert hijack.json()["ok"] is False
-    assert hijack.json()["reason_code"] == "CONFIRMATION_INVALID"
-
-    # User B places their own order
+    # Bob cannot place using Alice's confirmation_id
     place_b = client.post(
-        "/api/orders",
-        headers=headers_b,
-        json={"confirmation_id": conf_id_b},
+        "/orders",
+        headers=auth_headers(token_b),
+        json={"confirmation_id": conf_id},
     )
-    assert place_b.status_code == 201
-    order_id_b = place_b.json()["order_id"]
+    assert place_b.status_code in (400, 403, 404)
+    assert place_b.json()["ok"] is False
+    assert place_b.json()["reason_code"] == "CONFIRMATION_INVALID"
 
-    # User A sees zero orders in list and gets NOT_FOUND on User B's order_id
-    list_a = client.get("/api/orders", headers=headers_a)
-    assert list_a.status_code == 200
-    assert list_a.json()["orders"] == []
+    # Alice places order successfully
+    place_a = client.post("/orders", headers=auth_headers(token_a), json={"confirmation_id": conf_id})
+    assert place_a.status_code == 200
+    order_id = place_a.json()["order_id"]
 
-    read_b_as_a = client.get(f"/api/orders/{order_id_b}", headers=headers_a)
-    assert read_b_as_a.status_code == 404
-    assert read_b_as_a.json()["ok"] is False
-    assert read_b_as_a.json()["reason_code"] == "NOT_FOUND"
+    # Bob cannot track or cancel Alice's order (must return NOT_FOUND, not leak existence)
+    track_b = client.get(f"/orders/{order_id}", headers=auth_headers(token_b))
+    assert track_b.status_code == 404
+    assert track_b.json()["reason_code"] == "NOT_FOUND"
+
+    cancel_b = client.post(f"/orders/{order_id}/cancel", headers=auth_headers(token_b))
+    assert cancel_b.status_code == 404
+    assert cancel_b.json()["reason_code"] == "NOT_FOUND"

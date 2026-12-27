@@ -1,58 +1,33 @@
 from __future__ import annotations
 
 import os
-from functools import lru_cache
-from typing import Iterator
+from pathlib import Path
+from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
 class Base(DeclarativeBase):
-    """SQLAlchemy 2.0 declarative base for Commerce tables."""
+    """SQLAlchemy declarative base for Twiggy Genie."""
 
 
-def default_database_url() -> str:
-    return os.environ.get("DATABASE_URL", "sqlite:///./twiggy.db")
+DEFAULT_DB_URL = f"sqlite:///{Path(__file__).resolve().parent.parent / 'twiggy.db'}"
 
 
-@lru_cache(maxsize=16)
-def get_engine(database_url: str) -> Engine:
-    connect_args = (
-        {"check_same_thread": False, "timeout": 15.0}
-        if database_url.startswith("sqlite")
-        else {}
-    )
-    engine = create_engine(database_url, connect_args=connect_args, future=True)
-    if database_url.startswith("sqlite"):
-        @event.listens_for(engine, "connect")
-        def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
-            cursor = dbapi_connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.close()
-    return engine
+def create_db_engine(database_url: str | None = None) -> Engine:
+    url = database_url or os.getenv("DATABASE_URL") or DEFAULT_DB_URL
+    connect_args: dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        connect_args["check_same_thread"] = False
+    return create_engine(url, connect_args=connect_args, future=True)
 
 
-def get_session_factory(database_url: str) -> sessionmaker[Session]:
-    engine = get_engine(database_url)
+def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
-def init_db(database_url: str) -> None:
+def init_db(engine: Engine) -> None:
     import commerce.models  # noqa: F401
 
-    engine = get_engine(database_url)
     Base.metadata.create_all(bind=engine)
-
-
-def session_dependency(database_url: str):
-    factory = get_session_factory(database_url)
-
-    def _get_session() -> Iterator[Session]:
-        session = factory()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    return _get_session

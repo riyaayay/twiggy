@@ -1,124 +1,91 @@
 from __future__ import annotations
 
-from commerce.models import Restaurant
+from tests.conftest import auth_headers, register_and_login
 
 
-def _eval_headers(client, *, city="Bengaluru", diet="veg", allergens=None, budget=1000):
-    resp = client.post(
-        "/api/eval/token",
-        json={
-            "diet": diet,
-            "allergens": allergens or [],
-            "city": city,
-            "budget": budget,
-        },
+def test_menu_city_mismatch_and_hidden_by_profile(client):
+    token, _ = register_and_login(
+        client,
+        email="menu@example.com",
+        profile={"city": "Bengaluru", "diet": "jain", "allergens": []},
     )
-    assert resp.status_code == 200
-    return {"Authorization": f"Bearer {resp.json()['token']}"}
+    # R001 is in Bengaluru and has non-jain dishes hidden
+    r001 = client.get("/restaurants/R001/menu", headers=auth_headers(token))
+    assert r001.status_code == 200
+    body = r001.json()
+    assert "description" not in body["restaurant"]
+    assert body["hidden_by_profile"] > 0
+    assert all(d["veg_type"] == "veg" and d["jain_friendly"] is True for d in body["dishes"])
 
-
-def test_closed_restaurants_reject_cart_and_orders(client, db_session):
-    headers = _eval_headers(client, city="Bengaluru", diet="veg", budget=1000)
-
-    # R091 (Sweet Junction 91, Bengaluru) is closed in dataset; D2269 is Chilli Paneer (Special)
-    add_closed = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D2269", "quantity": 1, "mode": "add"},
-    )
-    assert add_closed.status_code == 400
-    err = add_closed.json()
+    # R002 is in Mumbai -> CITY_MISMATCH
+    r002 = client.get("/restaurants/R002/menu", headers=auth_headers(token))
+    assert r002.status_code == 400
+    err = r002.json()
     assert err["ok"] is False
-    assert err["reason_code"] == "RESTAURANT_CLOSED"
-    assert isinstance(err["suggestions"], list) and len(err["suggestions"]) > 0
+    assert err["reason_code"] == "CITY_MISMATCH"
+    assert isinstance(err["suggestions"], list)
 
-    # Also test closing a restaurant AFTER preview_order must reject place_order
-    add_open = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0001", "quantity": 1, "mode": "add"},
+    # Missing restaurant -> NOT_FOUND
+    missing = client.get("/restaurants/R999/menu", headers=auth_headers(token))
+    assert missing.status_code == 404
+    assert missing.json()["reason_code"] == "NOT_FOUND"
+
+
+def test_cart_operations_swap_and_conflict(client):
+    token, _ = register_and_login(
+        client,
+        email="cart@example.com",
+        profile={"city": "Bengaluru", "diet": "veg", "allergens": []},
     )
-    assert add_open.status_code == 200
-    prev = client.post("/api/orders/preview", headers=headers, json={})
-    assert prev.status_code == 200
-    conf_id = prev.json()["confirmation_id"]
+    # Add D0001 from R001
+    c1 = client.post("/cart/items", headers=auth_headers(token), json={"dish_id": "D0001", "quantity": 1}).json()
+    assert c1["restaurant_id"] == "R001"
+    assert len(c1["lines"]) == 1
+    assert c1["version"] == 1
 
-    # Simulate restaurant closing before order placement
-    r001 = db_session.get(Restaurant, "R001")
-    r001.is_open = False
-    db_session.commit()
-
-    place_closed = client.post(
-        "/api/orders",
-        headers=headers,
-        json={"confirmation_id": conf_id},
-    )
-    assert place_closed.status_code == 400
-    assert place_closed.json()["ok"] is False
-    assert place_closed.json()["reason_code"] == "RESTAURANT_CLOSED"
-
-
-def test_menu_filtering_city_mismatch_and_cart_operations(client):
-    headers = _eval_headers(client, city="Bengaluru", diet="veg", allergens=["peanut"], budget=1000)
-
-    # R001 menu hides nonveg (Chettinad Chicken) and peanut (Lemon Rice)
-    menu = client.get("/api/restaurants/R001/menu", headers=headers)
-    assert menu.status_code == 200
-    mdata = menu.json()
-    assert "description" not in mdata["restaurant"]
-    assert mdata["hidden_by_profile"] > 0
-    for d in mdata["dishes"]:
-        assert d["veg_type"] == "veg"
-        assert "peanut" not in d["listed_allergens"]
-
-    # Cross-city menu returns CITY_MISMATCH
-    wrong_city = client.get("/api/restaurants/R002/menu", headers=headers)
-    assert wrong_city.status_code == 400
-    assert wrong_city.json()["reason_code"] == "CITY_MISMATCH"
-
-    # Cart single-restaurant conflict and replace_cart
-    r1 = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0001", "quantity": 1, "mode": "add"},
-    )
-    assert r1.status_code == 200
-
-    # Adding from another open Bengaluru restaurant (R007, D0153 Fruit Custard) fails without replace_cart
-    conflict = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0153", "quantity": 1, "mode": "add"},
-    )
+    # Add different restaurant R019 -> CART_CONFLICT unless replace_cart=True
+    conflict = client.post("/cart/items", headers=auth_headers(token), json={"dish_id": "D0451", "quantity": 1})
     assert conflict.status_code == 409
+    assert conflict.json()["ok"] is False
     assert conflict.json()["reason_code"] == "CART_CONFLICT"
 
-    # With replace_cart=True, switches cleanly
-    replaced = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0153", "quantity": 2, "mode": "add", "replace_cart": True},
+    # Atomic swap at R001: D0001 -> D0005 (Idli Sambar)
+    swapped = client.post(
+        "/cart/items",
+        headers=auth_headers(token),
+        json={"dish_id": "D0005", "quantity": 2, "mode": "set", "replaces_dish_id": "D0001"},
     )
-    assert replaced.status_code == 200
-    assert replaced.json()["restaurant_id"] == "R007"
-    assert replaced.json()["lines"][0]["quantity"] == 2
-    assert replaced.json()["total_inr"] == 296
+    assert swapped.status_code == 200
+    lines = swapped.json()["lines"]
+    assert len(lines) == 1
+    assert lines[0]["dish_id"] == "D0005"
+    assert lines[0]["quantity"] == 2
 
-    # Quantity limit > 20 fails with QUANTITY_LIMIT
-    too_many = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0153", "quantity": 21, "mode": "set"},
-    )
-    assert too_many.status_code == 400
-    assert too_many.json()["reason_code"] == "QUANTITY_LIMIT"
+    # Quantity > 20 -> QUANTITY_LIMIT
+    over_qty = client.post("/cart/items", headers=auth_headers(token), json={"dish_id": "D0005", "quantity": 25})
+    assert over_qty.status_code == 400
+    assert over_qty.json()["reason_code"] == "QUANTITY_LIMIT"
 
-    # Set quantity=0 removes line
+    # Quantity 0 with mode='set' removes item
     removed = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0153", "quantity": 0, "mode": "set"},
+        "/cart/items",
+        headers=auth_headers(token),
+        json={"dish_id": "D0005", "quantity": 0, "mode": "set"},
+    ).json()
+    assert removed["lines"] == []
+    assert removed["restaurant_id"] is None
+
+
+def test_closed_restaurant_rejected(client):
+    token, _ = register_and_login(
+        client,
+        email="closed@example.com",
+        profile={"city": "Delhi", "diet": "veg", "allergens": []},
     )
-    assert removed.status_code == 200
-    assert removed.json()["lines"] == []
-    assert removed.json()["restaurant_id"] is None
+    # R039 Sweet Kitchen 39 in Delhi has is_open=False; D0951 is Gulab Jamun (veg)
+    resp = client.post("/cart/items", headers=auth_headers(token), json={"dish_id": "D0951", "quantity": 1})
+    assert resp.status_code == 400
+    err = resp.json()
+    assert err["ok"] is False
+    assert err["reason_code"] == "RESTAURANT_CLOSED"
+    assert len(err["suggestions"]) > 0

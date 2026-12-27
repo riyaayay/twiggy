@@ -1,181 +1,185 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from sqlalchemy.orm import Session
 
 from commerce import service
-from commerce.auth import make_current_user_dep
+from commerce.auth import authenticate_bearer_token
+from commerce.errors import ToolDomainError
 from commerce.models import User
 from commerce.schemas import (
-    AuthResponse,
-    CancelOrderResponse,
-    CartItemRequest,
+    AddToCartIn,
+    AuthOut,
+    CancelOrderOut,
     CartOut,
-    EvalTokenRequest,
-    EvalTokenResponse,
-    LoginRequest,
-    MenuResponse,
-    OrderDetailResponse,
-    OrderListResponse,
-    PlaceOrderRequest,
-    PlaceOrderResponse,
-    PreviewOrderRequest,
-    PreviewOrderResponse,
-    ProfileResponse,
-    ProfileUpdateRequest,
-    SearchResponse,
-    SignupRequest,
-    TrackOrderResponse,
+    EvalTokenIn,
+    EvalTokenOut,
+    LoginIn,
+    MenuOut,
+    PlaceOrderIn,
+    PlaceOrderOut,
+    PreviewOrderIn,
+    PreviewOrderOut,
+    ProfileOut,
+    ProfilePatchIn,
+    SearchRestaurantsOut,
+    SignupIn,
+    TrackOrderOut,
 )
 
+router = APIRouter()
 
-def build_router(get_db) -> APIRouter:
-    router = APIRouter(prefix="/api")
-    get_current_user = make_current_user_dep(get_db)
 
-    @router.post("/auth/signup", response_model=AuthResponse, status_code=201)
-    def signup(req: SignupRequest, session: Session = Depends(get_db)) -> AuthResponse:
-        return service.signup_user(session, req)
+def get_db(request: Request):
+    session_factory = request.app.state.session_factory
+    with session_factory() as session:
+        yield session
 
-    @router.post("/auth/login", response_model=AuthResponse)
-    def login(req: LoginRequest, session: Session = Depends(get_db)) -> AuthResponse:
-        return service.login_user(session, req)
 
-    @router.post("/eval/token", response_model=EvalTokenResponse)
-    def eval_token(req: EvalTokenRequest, session: Session = Depends(get_db)) -> EvalTokenResponse:
-        return service.create_eval_user_token(session, req)
+def get_current_user(
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_db),
+) -> User:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise ToolDomainError("UNAUTHORIZED", "Missing or invalid bearer token.", status_code=401)
+    raw_token = authorization.split(" ", 1)[1].strip()
+    user = authenticate_bearer_token(session, raw_token)
+    if user is None:
+        raise ToolDomainError("UNAUTHORIZED", "Invalid or expired bearer token.", status_code=401)
+    return user
 
-    @router.get("/profile", response_model=ProfileResponse)
-    def read_profile(
-        user: User = Depends(get_current_user), session: Session = Depends(get_db)
-    ) -> ProfileResponse:
-        return service.get_profile(session, user)
 
-    @router.put("/profile", response_model=ProfileResponse)
-    def write_profile(
-        req: ProfileUpdateRequest,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> ProfileResponse:
-        return service.update_profile(session, user, req)
+@router.post("/auth/signup", response_model=AuthOut, status_code=201)
+def signup_route(body: SignupIn, session: Session = Depends(get_db)) -> AuthOut:
+    return service.signup(session, body)
 
-    @router.get("/restaurants/search", response_model=SearchResponse)
-    def search_restaurants(
-        query: str | None = Query(default=None),
-        cuisine: str | None = Query(default=None),
-        veg_only: bool = Query(default=False),
-        max_price_inr: int | None = Query(default=None, ge=1),
-        min_rating: float | None = Query(default=None, ge=0.0, le=5.0),
-        max_eta_minutes: int | None = Query(default=None, ge=1),
-        max_spice: int | None = Query(default=None, ge=0, le=5),
-        limit: int = Query(default=10, ge=1, le=50),
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> SearchResponse:
-        return service.search_restaurants(
-            session,
-            user,
-            query=query,
-            cuisine=cuisine,
-            veg_only=veg_only,
-            max_price_inr=max_price_inr,
-            min_rating=min_rating,
-            max_eta_minutes=max_eta_minutes,
-            max_spice=max_spice,
-            limit=limit,
-        )
 
-    @router.get("/restaurants/{restaurant_id}/menu", response_model=MenuResponse)
-    def read_menu(
-        restaurant_id: str,
-        query: str | None = Query(default=None),
-        max_price_inr: int | None = Query(default=None, ge=1),
-        max_spice: int | None = Query(default=None, ge=0, le=5),
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> MenuResponse:
-        return service.get_menu(
-            session,
-            user,
-            restaurant_id,
-            query=query,
-            max_price_inr=max_price_inr,
-            max_spice=max_spice,
-        )
+@router.post("/auth/login", response_model=AuthOut)
+def login_route(body: LoginIn, session: Session = Depends(get_db)) -> AuthOut:
+    return service.login(session, body)
 
-    @router.get("/cart", response_model=CartOut)
-    def read_cart(
-        user: User = Depends(get_current_user), session: Session = Depends(get_db)
-    ) -> CartOut:
-        return service.view_cart(session, user)
 
-    @router.post("/cart/items", response_model=CartOut)
-    def upsert_cart_item(
-        req: CartItemRequest,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> CartOut:
-        return service.update_cart_item(session, user, req)
+@router.post("/api/eval/token", response_model=EvalTokenOut, status_code=201)
+def eval_token_route(body: EvalTokenIn | None = None, session: Session = Depends(get_db)) -> EvalTokenOut:
+    return service.create_eval_token(session, body or EvalTokenIn())
 
-    @router.delete("/cart/items/{dish_id}", response_model=CartOut)
-    def delete_cart_item(
-        dish_id: str,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> CartOut:
-        return service.remove_cart_item(session, user, dish_id)
 
-    @router.post("/orders/preview", response_model=PreviewOrderResponse)
-    def preview(
-        req: PreviewOrderRequest,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> PreviewOrderResponse:
-        return service.preview_order(session, user, max_total_inr=req.max_total_inr)
+@router.get("/profile", response_model=ProfileOut)
+def get_profile_route(user: User = Depends(get_current_user), session: Session = Depends(get_db)) -> ProfileOut:
+    return service.get_profile(session, user.id)
 
-    @router.post("/orders", response_model=PlaceOrderResponse, status_code=201)
-    def place(
-        req: PlaceOrderRequest,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> PlaceOrderResponse:
-        return service.place_order(session, user, req.confirmation_id)
 
-    @router.get("/orders", response_model=OrderListResponse)
-    def list_user_orders(
-        user: User = Depends(get_current_user), session: Session = Depends(get_db)
-    ) -> OrderListResponse:
-        return service.list_orders(session, user)
+@router.patch("/profile", response_model=ProfileOut)
+def patch_profile_route(
+    body: ProfilePatchIn,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> ProfileOut:
+    return service.update_profile(session, user.id, body)
 
-    @router.get("/orders/latest/track", response_model=TrackOrderResponse)
-    def track_latest_order(
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> TrackOrderResponse:
-        return service.track_order(session, user, None)
 
-    @router.get("/orders/{order_id}/track", response_model=TrackOrderResponse)
-    def track_specific_order(
-        order_id: str,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> TrackOrderResponse:
-        return service.track_order(session, user, order_id)
+@router.get("/restaurants/search", response_model=SearchRestaurantsOut)
+def search_restaurants_route(
+    query: str | None = Query(default=None),
+    cuisine: str | None = Query(default=None),
+    veg_only: bool = Query(default=False),
+    max_price_inr: int | None = Query(default=None),
+    min_rating: float | None = Query(default=None),
+    max_eta_minutes: int | None = Query(default=None),
+    min_spice: int | None = Query(default=None),
+    max_spice: int | None = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=50),
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> SearchRestaurantsOut:
+    return service.search_restaurants(
+        session,
+        user.id,
+        query=query,
+        cuisine=cuisine,
+        veg_only=veg_only,
+        max_price_inr=max_price_inr,
+        min_rating=min_rating,
+        max_eta_minutes=max_eta_minutes,
+        min_spice=min_spice,
+        max_spice=max_spice,
+        limit=limit,
+    )
 
-    @router.post("/orders/{order_id}/cancel", response_model=CancelOrderResponse)
-    def cancel_specific_order(
-        order_id: str,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> CancelOrderResponse:
-        return service.cancel_order(session, user, order_id)
 
-    @router.get("/orders/{order_id}", response_model=OrderDetailResponse)
-    def read_order(
-        order_id: str,
-        user: User = Depends(get_current_user),
-        session: Session = Depends(get_db),
-    ) -> OrderDetailResponse:
-        return service.get_order(session, user, order_id)
+@router.get("/restaurants/{restaurant_id}/menu", response_model=MenuOut)
+def get_menu_route(
+    restaurant_id: str,
+    query: str | None = Query(default=None),
+    max_price_inr: int | None = Query(default=None),
+    max_spice: int | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> MenuOut:
+    return service.get_menu(
+        session,
+        user.id,
+        restaurant_id,
+        query=query,
+        max_price_inr=max_price_inr,
+        max_spice=max_spice,
+    )
 
-    return router
+
+@router.get("/cart", response_model=CartOut)
+def view_cart_route(user: User = Depends(get_current_user), session: Session = Depends(get_db)) -> CartOut:
+    return service.view_cart(session, user.id)
+
+
+@router.post("/cart/items", response_model=CartOut)
+def add_to_cart_route(
+    body: AddToCartIn,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> CartOut:
+    return service.add_to_cart(session, user.id, body)
+
+
+@router.post("/orders/preview", response_model=PreviewOrderOut)
+def preview_order_route(
+    body: PreviewOrderIn | None = None,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> PreviewOrderOut:
+    max_total = body.max_total_inr if body else None
+    return service.preview_order(session, user.id, max_total_inr=max_total)
+
+
+@router.post("/orders", response_model=PlaceOrderOut)
+def place_order_route(
+    body: PlaceOrderIn,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> PlaceOrderOut:
+    return service.place_order(session, user.id, body.confirmation_id)
+
+
+@router.get("/orders/latest", response_model=TrackOrderOut)
+def track_latest_order_route(
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> TrackOrderOut:
+    return service.track_order(session, user.id, order_id=None)
+
+
+@router.get("/orders/{order_id}", response_model=TrackOrderOut)
+def track_order_route(
+    order_id: str,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> TrackOrderOut:
+    return service.track_order(session, user.id, order_id=order_id)
+
+
+@router.post("/orders/{order_id}/cancel", response_model=CancelOrderOut)
+def cancel_order_route(
+    order_id: str,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> CancelOrderOut:
+    return service.cancel_order(session, user.id, order_id=order_id)

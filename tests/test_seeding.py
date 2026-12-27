@@ -1,62 +1,46 @@
 from __future__ import annotations
 
-from pathlib import Path
 from sqlalchemy import func, select
 
 from commerce.models import Dish, DishAllergen, Restaurant
 from commerce.seed import seed_database
-
-DATA_DIR = Path(__file__).resolve().parent.parent / "twiggy_genie_v1"
-
-
-def test_seeded_counts_and_closed_restaurants(db_session):
-    rest_count = db_session.scalar(select(func.count()).select_from(Restaurant))
-    dish_count = db_session.scalar(select(func.count()).select_from(Dish))
-    closed_count = db_session.scalar(
-        select(func.count()).select_from(Restaurant).where(Restaurant.is_open.is_(False))
-    )
-
-    assert rest_count == 120
-    assert dish_count == 3000
-    assert closed_count == 9
-
-    r001 = db_session.get(Restaurant, "R001")
-    d0001 = db_session.get(Dish, "D0001")
-    assert r001 is not None and r001.city == "Bengaluru" and r001.is_open is True
-    assert d0001 is not None and d0001.restaurant_id == "R001" and d0001.price_inr == 343
+from tests.conftest import DATASET_DIR
 
 
-def test_precautionary_allergen_overlay_present(db_session):
-    fish_overlay = db_session.scalars(
-        select(DishAllergen).where(
-            DishAllergen.source == "overlay",
-            DishAllergen.allergen == "fish",
+def test_seed_counts_and_overlays(db_session_factory):
+    with db_session_factory() as session:
+        total_restaurants = session.scalar(select(func.count()).select_from(Restaurant))
+        open_restaurants = session.scalar(
+            select(func.count()).select_from(Restaurant).where(Restaurant.is_open.is_(True))
         )
-    ).all()
-    assert len(fish_overlay) == 93
-
-    butter_chicken_overlay = db_session.scalars(
-        select(DishAllergen).where(
-            DishAllergen.source == "overlay",
-            DishAllergen.allergen == "tree_nut",
+        closed_restaurants = session.scalar(
+            select(func.count()).select_from(Restaurant).where(Restaurant.is_open.is_(False))
         )
-    ).all()
-    assert len(butter_chicken_overlay) > 0
-
-    dairy_overlay = db_session.scalars(
-        select(DishAllergen).where(
-            DishAllergen.source == "overlay",
-            DishAllergen.allergen == "dairy",
+        total_dishes = session.scalar(select(func.count()).select_from(Dish))
+        fish_overlay_rows = session.scalar(
+            select(func.count()).select_from(DishAllergen).where(DishAllergen.source == "overlay_fish")
         )
-    ).all()
-    assert len(dairy_overlay) > 0
+        possible_overlay_rows = session.scalar(
+            select(func.count()).select_from(DishAllergen).where(DishAllergen.source == "overlay_possible")
+        )
+
+        assert total_restaurants == 120
+        assert open_restaurants == 111
+        assert closed_restaurants == 9
+        assert total_dishes == 3000
+        assert fish_overlay_rows == 93
+        assert possible_overlay_rows > 0
 
 
-def test_seed_is_idempotent(db_session):
-    seed_database(db_session, data_dir=DATA_DIR)
-    db_session.commit()
-
-    rest_count = db_session.scalar(select(func.count()).select_from(Restaurant))
-    dish_count = db_session.scalar(select(func.count()).select_from(Dish))
-    assert rest_count == 120
-    assert dish_count == 3000
+def test_seed_is_idempotent(db_session_factory):
+    with db_session_factory() as session:
+        seed_database(session, DATASET_DIR)
+        session.commit()
+        total_restaurants = session.scalar(select(func.count()).select_from(Restaurant))
+        total_dishes = session.scalar(select(func.count()).select_from(Dish))
+        fish_overlay_rows = session.scalar(
+            select(func.count()).select_from(DishAllergen).where(DishAllergen.source == "overlay_fish")
+        )
+        assert total_restaurants == 120
+        assert total_dishes == 3000
+        assert fish_overlay_rows == 93

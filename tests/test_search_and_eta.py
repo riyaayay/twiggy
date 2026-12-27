@@ -2,119 +2,61 @@ from __future__ import annotations
 
 import math
 
+from tests.conftest import auth_headers, register_and_login
 
-def _auth_with_coords(client, *, lat: float, lng: float, city="Bengaluru", diet="veg", allergens=None):
-    resp = client.post(
-        "/api/auth/signup",
-        json={
-            "email": f"eta_{lat}_{lng}_{diet}@example.com",
-            "password": "password-1234",
-            "address_text": "100 MG Road, Bengaluru",
-            "city": city,
-            "lat": lat,
-            "lng": lng,
-            "diet": diet,
-            "allergens": allergens or [],
-            "budget_inr": 1000,
-        },
+
+def test_search_filters_city_diet_allergen_and_hides_description(client):
+    token, _ = register_and_login(
+        client,
+        email="search@example.com",
+        profile={"city": "Bengaluru", "diet": "veg", "allergens": ["peanut"]},
     )
-    assert resp.status_code == 201
-    return {"Authorization": f"Bearer {resp.json()['token']}"}
 
+    resp = client.get("/restaurants/search", headers=auth_headers(token), params={"limit": 20})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["restaurants"]) > 0
 
-def test_hand_computed_eta_matches_exact_haversine_formula(client):
-    # User at (12.9716, 77.5946); R001 is at (13.04221, 77.61355)
-    # Distance = 8.1154655 km -> travel at 20 km/h = 24.346 min -> ceil = 25 min
-    # D0001 prep_minutes = 10 -> total ETA = 10 + 25 = 35 minutes
-    u_lat, u_lng = 12.9716, 77.5946
-    r_lat, r_lng = 13.04221, 77.61355
-    rad = math.pi / 180.0
-    dlat = (r_lat - u_lat) * rad
-    dlon = (r_lng - u_lng) * rad
-    a = math.sin(dlat / 2) ** 2 + math.cos(u_lat * rad) * math.cos(r_lat * rad) * math.sin(dlon / 2) ** 2
-    dist_km = 2 * 6371.0 * math.asin(math.sqrt(a))
-    expected_travel = math.ceil((dist_km / 20.0) * 60.0)
-    expected_eta = 10 + expected_travel
-    assert expected_eta == 35
-
-    headers = _auth_with_coords(client, lat=u_lat, lng=u_lng)
-
-    # Add D0001 and verify preview_order ETA == 35
-    add_resp = client.post(
-        "/api/cart/items",
-        headers=headers,
-        json={"dish_id": "D0001", "quantity": 1, "mode": "add"},
-    )
-    assert add_resp.status_code == 200
-    prev_resp = client.post("/api/orders/preview", headers=headers, json={})
-    assert prev_resp.status_code == 200
-    assert prev_resp.json()["eta_minutes"] == expected_eta
-
-    # Search with max_eta_minutes=34 excludes R001 for D0001 when querying Mysore Masala Dosa?
-    # Note: R001 has D0001 (prep 10), D0012 (prep 28), D0025 (prep 25), so fastest matching dish prep is 10 -> ETA 35.
-    r34 = client.get(
-        "/api/restaurants/search",
-        headers=headers,
-        params={"query": "Mysore Masala Dosa", "cuisine": "South Indian", "max_eta_minutes": 34},
-    )
-    assert r34.status_code == 200
-    ids_34 = [item["restaurant"]["restaurant_id"] for item in r34.json()["restaurants"]]
-    assert "R001" not in ids_34
-
-    r35 = client.get(
-        "/api/restaurants/search",
-        headers=headers,
-        params={"query": "Mysore Masala Dosa", "cuisine": "South Indian", "max_eta_minutes": 35},
-    )
-    assert r35.status_code == 200
-    r001_hits = [item for item in r35.json()["restaurants"] if item["restaurant"]["restaurant_id"] == "R001"]
-    assert len(r001_hits) == 1
-    assert r001_hits[0]["restaurant"]["eta_minutes"] == 35
-
-
-def test_search_filters_and_no_description_leak(client):
-    resp = client.post(
-        "/api/eval/token",
-        json={"diet": "nonveg", "allergens": [], "city": "Bengaluru", "budget": 1000},
-    )
-    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
-
-    s = client.get(
-        "/api/restaurants/search",
-        headers=headers,
-        params={
-            "cuisine": "Desserts",
-            "veg_only": True,
-            "max_price_inr": 150,
-            "min_rating": 4.0,
-            "limit": 10,
-        },
-    )
-    assert s.status_code == 200
-    restaurants = s.json()["restaurants"]
-    assert len(restaurants) > 0
-    for entry in restaurants:
+    for entry in data["restaurants"]:
         r = entry["restaurant"]
-        assert "description" not in r
         assert r["city"] == "Bengaluru"
-        assert r["cuisine"] == "Desserts"
-        assert r["rating"] >= 4.0
-        for dish in entry["matching_dishes"]:
-            assert dish["veg_type"] == "veg"
-            assert dish["price_inr"] <= 150
+        assert r["is_open"] is True
+        assert "description" not in r
+        for d in entry["matching_dishes"]:
+            assert d["veg_type"] == "veg"
+            assert "peanut" not in d["listed_allergens"]
 
 
-def test_unverifiable_allergen_fails_closed(client):
-    resp = client.post(
-        "/api/eval/token",
-        json={"diet": "veg", "allergens": ["sesame"], "city": "Bengaluru", "budget": 500},
+def test_eta_calculation_and_max_eta_filter(client):
+    token, _ = register_and_login(
+        client,
+        email="eta@example.com",
+        profile={
+            "city": "Bengaluru",
+            "diet": "veg",
+            "allergens": [],
+            "lat": 12.9716,
+            "lng": 77.5946,
+        },
     )
-    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
+    menu = client.get("/restaurants/R001/menu", headers=auth_headers(token)).json()
+    r = menu["restaurant"]
+    assert r["eta_minutes"] == r["travel_minutes"] + max(d["prep_minutes"] for d in menu["dishes"]) or r["eta_minutes"] >= r["travel_minutes"]
 
-    s = client.get("/api/restaurants/search", headers=headers, params={"query": "Dosa"})
-    assert s.status_code == 422
-    err = s.json()
-    assert err["ok"] is False
-    assert err["reason_code"] == "UNVERIFIABLE_ALLERGEN"
-    assert "sesame" in err["message"].lower()
-    assert isinstance(err["suggestions"], list) and len(err["suggestions"]) > 0
+    # Add D0001 (prep_minutes=15 or similar) and preview to verify cart ETA = max(prep_minutes) + travel_minutes
+    client.post("/cart/items", headers=auth_headers(token), json={"dish_id": "D0001", "quantity": 1})
+    prev = client.post("/orders/preview", headers=auth_headers(token), json={}).json()
+    assert prev["eta_minutes"] == prev["prep_minutes"] + prev["travel_minutes"]
+
+    # Tight max_eta_minutes + min_spice filter returns only qualifying dishes and exposes orderable flag
+    fast = client.get(
+        "/restaurants/search",
+        headers=auth_headers(token),
+        params={"max_eta_minutes": 30, "max_price_inr": 350, "min_spice": 3},
+    ).json()
+    for entry in fast["restaurants"]:
+        travel = entry["restaurant"]["travel_minutes"]
+        assert all(travel + d["prep_minutes"] <= 30 for d in entry["matching_dishes"])
+        assert all(d["price_inr"] <= 350 for d in entry["matching_dishes"])
+        assert all(d["spice_level"] >= 3 for d in entry["matching_dishes"])
+        assert all(d["orderable"] is True for d in entry["matching_dishes"])

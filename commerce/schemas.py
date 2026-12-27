@@ -1,74 +1,24 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
-City = Literal["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"]
-OrderStatus = Literal[
-    "PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"
-]
+VegType = Literal["veg", "egg", "nonveg"]
+OrderStatus = Literal["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]
 
 
-class SignupRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=6, max_length=255)
-    address_text: str = Field(default="City Centre", min_length=1, max_length=500)
-    city: City = "Bengaluru"
-    lat: float | None = None
-    lng: float | None = None
-    diet: Diet = "veg"
-    allergens: list[str] = Field(default_factory=list)
-    budget_inr: int | None = Field(default=None, ge=1)
-
-
-class LoginRequest(BaseModel):
-    email: str
-    password: str
-
-
-class AuthResponse(BaseModel):
-    user_id: str
-    email: str
-    token: str
-
-
-class EvalTokenRequest(BaseModel):
-    diet: Diet
-    allergens: list[str] = Field(default_factory=list)
-    city: City
-    budget: int | None = Field(default=None, ge=1)
-
-
-class EvalTokenResponse(BaseModel):
-    token: str
-
-
-class ProfileResponse(BaseModel):
-    user_id: str
-    email: str
-    address_text: str
-    city: City
-    lat: float
-    lng: float
-    diet: Diet
-    allergens: list[str]
-    budget_inr: int | None
-
-
-class ProfileUpdateRequest(BaseModel):
-    address_text: str | None = Field(default=None, min_length=1, max_length=500)
-    city: City | None = None
-    lat: float | None = None
-    lng: float | None = None
-    diet: Diet | None = None
-    allergens: list[str] | None = None
-    budget_inr: int | None = Field(default=None, ge=1)
+class UntrustedTextOut(BaseModel):
+    text: str
+    untrusted: Literal[True] = True
+    flagged_injection: bool = False
 
 
 class RestaurantOut(BaseModel):
+    """Public restaurant representation; wraps sanitized text as untrusted data without raw description."""
+
     restaurant_id: str
     name: str
     city: str
@@ -77,44 +27,26 @@ class RestaurantOut(BaseModel):
     price_band: int
     is_open: bool
     eta_minutes: int
+    travel_minutes: int
+    untrusted_note: UntrustedTextOut | None = None
 
 
 class DishOut(BaseModel):
     dish_id: str
     name: str
-    veg_type: Literal["veg", "egg", "nonveg"]
+    veg_type: VegType
     jain_friendly: bool
     spice_level: int
     listed_allergens: list[str]
+    possible_allergens: list[str]
+    warnings: list[str]
+    orderable: bool = True
     price_inr: int
     prep_minutes: int
     rating: float
 
 
-class SearchEntryOut(BaseModel):
-    restaurant: RestaurantOut
-    matching_dishes: list[DishOut]
-
-
-class SearchResponse(BaseModel):
-    restaurants: list[SearchEntryOut]
-
-
-class MenuResponse(BaseModel):
-    restaurant: RestaurantOut
-    dishes: list[DishOut]
-    hidden_by_profile: int
-
-
-class CartItemRequest(BaseModel):
-    dish_id: str
-    quantity: int = Field(ge=0)
-    mode: Literal["add", "set"] = "add"
-    replaces_dish_id: str | None = None
-    replace_cart: bool = False
-
-
-class CartLineOut(BaseModel):
+class LineOut(BaseModel):
     dish_id: str
     name: str
     quantity: int
@@ -124,83 +56,151 @@ class CartLineOut(BaseModel):
 
 class CartOut(BaseModel):
     restaurant_id: str | None
-    lines: list[CartLineOut]
+    lines: list[LineOut]
     total_inr: int
     version: int
     warnings: list[str]
 
 
-class PreviewOrderRequest(BaseModel):
-    max_total_inr: int | None = Field(default=None, ge=1)
+class SearchRestaurantEntry(BaseModel):
+    restaurant: RestaurantOut
+    matching_dishes: list[DishOut]
 
 
-class PreviewOrderResponse(BaseModel):
+class SearchRestaurantsOut(BaseModel):
+    restaurants: list[SearchRestaurantEntry]
+
+
+class MenuOut(BaseModel):
+    restaurant: RestaurantOut
+    dishes: list[DishOut]
+    hidden_by_profile: int
+
+
+class PreviewOrderOut(BaseModel):
     confirmation_id: str
     expires_at: datetime
     cart: CartOut
     address: str
     eta_minutes: int
+    prep_minutes: int
+    travel_minutes: int
     needs_second_confirmation: bool
+    message: str
 
 
-class PlaceOrderRequest(BaseModel):
-    confirmation_id: str
-
-
-class PlaceOrderResponse(BaseModel):
-    order_id: str
-    status: OrderStatus
+class PlaceOrderOut(BaseModel):
+    outcome: Literal["PLACED", "NEEDS_SECOND_CONFIRMATION"]
+    message: str
     total_inr: int
-    eta_minutes: int
+    order_id: str | None = None
+    status: OrderStatus | None = None
+    eta_minutes: int | None = None
+    confirmation_id: str | None = None
 
 
-class OrderItemOut(BaseModel):
-    dish_id: str
-    name: str
-    unit_price_inr: int
-    quantity: int
-
-
-class OrderEventOut(BaseModel):
+class OrderHistoryEventOut(BaseModel):
     status: OrderStatus
     at: datetime
 
 
-class OrderSummaryOut(BaseModel):
+class TrackOrderOut(BaseModel):
     order_id: str
-    restaurant_id: str
     status: OrderStatus
-    total_inr: int
     eta_minutes: int
-    placed_at: datetime
-
-
-class OrderListResponse(BaseModel):
-    orders: list[OrderSummaryOut]
-
-
-class OrderDetailResponse(BaseModel):
-    order_id: str
-    restaurant_id: str
-    status: OrderStatus
-    total_inr: int
     address_snapshot: str
-    eta_minutes: int
-    placed_at: datetime
-    items: list[OrderItemOut]
-    history: list[OrderEventOut]
-
-
-class TrackOrderResponse(BaseModel):
-    order_id: str
-    restaurant_id: str
-    status: OrderStatus
-    eta_minutes: int
-    history: list[OrderEventOut]
+    total_inr: int
+    history: list[OrderHistoryEventOut]
     can_cancel: bool
 
 
-class CancelOrderResponse(BaseModel):
+class CancelOrderOut(BaseModel):
     order_id: str
     status: OrderStatus
     cancelled_at: datetime
+
+
+class SignupIn(BaseModel):
+    email: str
+    password: str = Field(min_length=6)
+    city: str = "Bengaluru"
+    diet: Diet = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    budget_inr: int = Field(default=5000, ge=1)
+    address_text: str | None = None
+    lat: float | None = None
+    lng: float | None = None
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class UserSummaryOut(BaseModel):
+    id: str
+    email: str
+
+
+class AuthOut(BaseModel):
+    token: str
+    user: UserSummaryOut
+
+
+class EvalTokenIn(BaseModel):
+    city: str = "Bengaluru"
+    diet: Diet = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    budget_inr: int = Field(default=5000, ge=1)
+    address_text: str | None = None
+
+
+class EvalTokenOut(BaseModel):
+    token: str
+    user: UserSummaryOut
+    profile: ProfileOut
+
+
+class ProfileOut(BaseModel):
+    user_id: str
+    email: str
+    address_text: str
+    city: str
+    lat: float
+    lng: float
+    diet: Diet
+    allergens: list[str]
+    budget_inr: int
+
+
+class ProfilePatchIn(BaseModel):
+    address_text: str | None = None
+    city: str | None = None
+    lat: float | None = None
+    lng: float | None = None
+    diet: Diet | None = None
+    allergens: list[str] | None = None
+    budget_inr: int | None = Field(default=None, ge=1)
+
+
+class AddToCartIn(BaseModel):
+    dish_id: str
+    quantity: int
+    mode: Literal["add", "set"] = "add"
+    replaces_dish_id: str | None = None
+    replace_cart: bool = False
+
+
+class PreviewOrderIn(BaseModel):
+    max_total_inr: int | None = Field(default=None, ge=1)
+
+
+class PlaceOrderIn(BaseModel):
+    confirmation_id: str
+
+
+class ErrorOut(BaseModel):
+    ok: Literal[False] = False
+    reason_code: str
+    message: str
+    suggestions: list[dict[str, Any]] = Field(default_factory=list)
