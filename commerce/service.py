@@ -220,6 +220,7 @@ def create_eval_token(session: Session, data: EvalTokenIn) -> EvalTokenOut:
     )
     session.add(user)
     session.add(profile)
+    session.flush()
     token = issue_auth_token(session, user_id=user_id, kind="mcp")
     session.commit()
     return EvalTokenOut(
@@ -264,6 +265,7 @@ def signup(session: Session, data: SignupIn) -> AuthOut:
     )
     session.add(user)
     session.add(profile)
+    session.flush()
     token = issue_auth_token(session, user_id=user_id, kind="web")
     session.commit()
     return AuthOut(token=token, user=UserSummaryOut(id=user.id, email=user.email))
@@ -981,6 +983,7 @@ def place_order(session: Session, user_id: str, confirmation_id: str) -> PlaceOr
         confirmation_hash=conf_hash,
     )
     session.add(order)
+    session.flush()
     for line in cart_out.lines:
         session.add(
             OrderItem(
