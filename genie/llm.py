@@ -85,9 +85,47 @@ class OpenAICompatibleLlmAdapter:
                 },
             }
         )
+        oa_messages: list[dict[str, Any]] = []
+        i = 0
+        call_seq = 0
+        while i < len(messages):
+            m = messages[i]
+            if m.get("role") == "tool":
+                tool_batch: list[dict[str, Any]] = []
+                while i < len(messages) and messages[i].get("role") == "tool":
+                    tool_batch.append(messages[i])
+                    i += 1
+                assistant_calls: list[dict[str, Any]] = []
+                tool_responses: list[dict[str, Any]] = []
+                for tm in tool_batch:
+                    call_seq += 1
+                    tc_id = f"call_{call_seq}"
+                    assistant_calls.append(
+                        {
+                            "id": tc_id,
+                            "type": "function",
+                            "function": {
+                                "name": tm.get("name", "unknown"),
+                                "arguments": json.dumps(tm.get("arguments") or {}),
+                            },
+                        }
+                    )
+                    tool_responses.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": str(tm.get("content", "{}")),
+                        }
+                    )
+                oa_messages.append({"role": "assistant", "content": None, "tool_calls": assistant_calls})
+                oa_messages.extend(tool_responses)
+            else:
+                oa_messages.append({"role": m["role"], "content": m.get("content", "")})
+                i += 1
+
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": oa_messages,
             "tools": oa_tools,
             "temperature": 0,
         }
